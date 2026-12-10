@@ -233,6 +233,7 @@ def get_planet_full_position(
     zodiac: str = "sidereal",
     ayanamsa: str = "lahiri",
     custom_ayanamsa_value: Optional[float] = None,
+    node_type: str = "true",  # Rahu/Ketu: "true" or "mean" node
 ) -> dict:
     """
     Extended position data for a research/data-table view: ecliptic
@@ -240,18 +241,19 @@ def get_planet_full_position(
     ascension, and horizon altitude/azimuth as seen from a given location.
     """
     base = get_planet_position(jd_ut, body, zodiac=zodiac, ayanamsa=ayanamsa,
-                                custom_ayanamsa_value=custom_ayanamsa_value)
+                                custom_ayanamsa_value=custom_ayanamsa_value, node_type=node_type)
 
     # Equatorial coordinates (right ascension, declination) - needed for
     # declination and as input to the horizon (altitude/azimuth) transform
     flags_eq = swe.FLG_SWIEPH | swe.FLG_SPEED | swe.FLG_EQUATORIAL
+    node_id = swe.TRUE_NODE if node_type == "true" else swe.MEAN_NODE
     if body == "rahu":
-        eq_id = swe.TRUE_NODE
+        eq_id = node_id
     elif body == "ketu":
         # Ketu = Rahu's equatorial position + 180 deg right ascension is NOT
         # simply additive in equatorial coords, so approximate via ecliptic
         # opposite point converted through the same call as Rahu, then flip.
-        eq_id = swe.TRUE_NODE
+        eq_id = node_id
     else:
         eq_id = PLANETS[body]
 

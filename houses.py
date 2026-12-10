@@ -29,9 +29,18 @@ from engine import AYANAMSAS, ZODIAC_SIGNS, _sign_and_nakshatra
 
 HOUSE_SYSTEMS = {
     "placidus": "P",
+    # "equal" = equal houses from the Lagna. The app reads these points as
+    # BHAVA MADHYA (Lagna = middle of house 1, each house = madhya +-15 deg),
+    # the Vedic "Equal from Lagna" - the longitudes are the same either way.
     "equal": "A",
     "whole_sign": "W",   # Swiss Ephemeris supports this natively
     "sripati": None,     # no native Sripati mode - computed directly below
+    # Western quadrant systems - each returns the house START (cusp)
+    "koch": "K",
+    "porphyry": "O",
+    "regiomontanus": "R",
+    "campanus": "C",
+    "topocentric": "T",
 }
 
 

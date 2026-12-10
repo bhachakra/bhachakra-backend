@@ -5,6 +5,7 @@ Exposes REST endpoints over engine.py / panchanga.py / dasha.py.
 import swisseph as swe
 from fastapi import FastAPI, HTTPException, Query, Depends
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -20,8 +21,10 @@ from vargas import compute_varga, VARGA_NAMES
 from strength import compute_all as compute_strength, VIMSOPAKA_SCHEMES
 from auth import get_current_user_id, get_supabase_client
 from kp import get_kp, KP_AYANAMSAS
+from motion import router as motion_router
 
 app = FastAPI(title="Bhachakra API")
+app.include_router(motion_router)  # /motion - declination and speed over time (motion.py)
 
 # Allow the Expo web dev server (and later, deployed frontend) to call this API
 app.add_middleware(
@@ -30,6 +33,10 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Compress replies bigger than 1 KB (when the browser accepts it, which all
+# do) - JSON shrinks to about a third, which helps most on mobile data
+app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 # Default location: Mumbai
 DEFAULT_LAT = 19.0760
@@ -88,6 +95,7 @@ def positions(
         None, description="Degrees to subtract from tropical longitude; required when ayanamsa='custom'"
     ),
     varga: str = Query("d1", description="Divisional chart: d1, d2, d3, d4, d7, d9, d10, d12, d16, d20, d24, d27, d30, d40, d45, d60"),
+    nodes: str = Query("true", pattern="^(mean|true)$", description="Rahu/Ketu: mean or true node"),
 ):
     """
     Full planetary position snapshot for a given date/time/location -
@@ -107,7 +115,7 @@ def positions(
     result_planets = []
     for body in bodies:
         pos = get_planet_position(jd, body, zodiac=zodiac, ayanamsa=ayanamsa,
-                                   custom_ayanamsa_value=custom_ayanamsa_value)
+                                   custom_ayanamsa_value=custom_ayanamsa_value, node_type=nodes)
         sign_index = ZODIAC_SIGNS.index(pos.sign) + 1  # 1-indexed
         d1_sign, d1_deg = sign_index, pos.sign_deg
         if varga != "d1":
@@ -303,6 +311,8 @@ def positions_detailed(
     custom_ayanamsa_value: Optional[float] = Query(
         None, description="Degrees to subtract from tropical longitude; required when ayanamsa='custom'"
     ),
+
+    nodes: str = Query("true", pattern="^(mean|true)$", description="Rahu/Ketu: mean or true node"),
 ):
     """
     Full research-grade data table: longitude, latitude, distance, speed,
@@ -319,7 +329,7 @@ def positions_detailed(
     rows = []
     for body in bodies:
         data = get_planet_full_position(jd, body, lat, lon, elevation, zodiac, ayanamsa,
-                                         custom_ayanamsa_value=custom_ayanamsa_value)
+                                         custom_ayanamsa_value=custom_ayanamsa_value, node_type=nodes)
         data["abbr"] = PLANET_ABBR[body]
         rows.append(data)
 
@@ -344,7 +354,7 @@ def houses(
     custom_ayanamsa_value: Optional[float] = Query(
         None, description="Degrees to subtract from tropical longitude; required when ayanamsa='custom'"
     ),
-    house_system: str = Query("whole_sign", pattern="^(placidus|equal|whole_sign|sripati)$"),
+    house_system: str = Query("whole_sign", pattern="^(placidus|equal|whole_sign|sripati|koch|porphyry|regiomontanus|campanus|topocentric)$"),
 ):
     """
     House (bhava) cusps for the same date/time/location/ayanamsha used
@@ -404,7 +414,7 @@ def aspects(
     custom_ayanamsa_value: Optional[float] = Query(
         None, description="Degrees to subtract from tropical longitude; required when ayanamsa='custom'"
     ),
-    house_system: str = Query("whole_sign", pattern="^(placidus|equal|whole_sign|sripati)$"),
+    house_system: str = Query("whole_sign", pattern="^(placidus|equal|whole_sign|sripati|koch|porphyry|regiomontanus|campanus|topocentric)$"),
     aspect_system: str = Query("western", pattern="^(western|vedic)$"),
     orb_sun: float = Query(DEFAULT_ORB),
     orb_moon: float = Query(DEFAULT_ORB),
@@ -418,6 +428,7 @@ def aspects(
     orb_pluto: float = Query(DEFAULT_ORB),
     orb_rahu: float = Query(DEFAULT_ORB),
     orb_ketu: float = Query(DEFAULT_ORB),
+    nodes: str = Query("true", pattern="^(mean|true)$", description="Rahu/Ketu: mean or true node"),
 ):
     """
     Aspects between planets, and between planets and house cusps.
@@ -444,7 +455,7 @@ def aspects(
     points = []
     for body in list(PLANETS.keys()) + ["rahu", "ketu"]:
         pos = get_planet_position(jd, body, zodiac=zodiac, ayanamsa=ayanamsa,
-                                   custom_ayanamsa_value=custom_ayanamsa_value)
+                                   custom_ayanamsa_value=custom_ayanamsa_value, node_type=nodes)
         points.append(AspectPoint(name=body, kind="planet", longitude=pos.longitude, label=PLANET_ABBR[body],
                                    speed=pos.speed_long))
 
