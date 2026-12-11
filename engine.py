@@ -44,6 +44,9 @@ AYANAMSAS = {
     "lahiri": swe.SIDM_LAHIRI,
     "raman": swe.SIDM_RAMAN,
     "krishnamurti": swe.SIDM_KRISHNAMURTI,
+    # "KP New" (Krishnamurti-Senthilathiban) - lets the common panels
+    # (Scales...) on the KP screen use the same ayanamsa as kp.py
+    "krishnamurti_vp291": getattr(swe, "SIDM_KRISHNAMURTI_VP291", swe.SIDM_KRISHNAMURTI),
     "fagan_bradley": swe.SIDM_FAGAN_BRADLEY,
 }
 
