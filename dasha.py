@@ -84,18 +84,29 @@ def get_current_mahadasha(jd_ut: float, birth_moon_longitude: float = None,
     return periods
 
 
-def get_antardashas(mahadasha: DashaPeriod) -> list:
+def full_mahadasha_start(mahadasha: DashaPeriod) -> datetime:
+    """When a mahadasha really began. The first one is running at birth, so
+    the period from birth is only its balance; it began before birth."""
+    return mahadasha.end - timedelta(days=DASHA_YEARS[mahadasha.lord] * YEAR_DAYS)
+
+
+def get_antardashas(mahadasha: DashaPeriod, whole_mahadasha: bool = False) -> list:
     """
-    Sub-periods within a mahadasha, proportional to each planet's dasha years
+    Sub-periods within a period, proportional to each planet's dasha years
     within the 120-year cycle. Same 9-planet sequence, starting with the
-    mahadasha's own lord.
+    period's own lord. Works at any level (antardashas of a mahadasha,
+    pratyantardashas of an antardasha, ...).
+
+    whole_mahadasha: the period is a mahadasha - split its FULL length (from
+    full_mahadasha_start), so the first, partial one splits correctly; the
+    sub-periods that ended before birth come first in the list.
     """
-    maha_years = DASHA_YEARS[mahadasha.lord]
-    maha_days = (mahadasha.end - mahadasha.start).days
+    start = full_mahadasha_start(mahadasha) if whole_mahadasha else mahadasha.start
+    maha_days = (mahadasha.end - start).total_seconds() / 86400
 
     start_idx = DASHA_LORD_SEQUENCE.index(mahadasha.lord)
     periods = []
-    cursor = mahadasha.start
+    cursor = start
     for i in range(9):
         lord = DASHA_LORD_SEQUENCE[(start_idx + i) % 9]
         # proportional share of this antardasha within the mahadasha
@@ -117,7 +128,7 @@ def get_dasha_at_date(jd_ut_birth: float, target_dt: datetime,
     mahadashas = get_current_mahadasha(jd_ut_birth, birth_moon_longitude, birth_dt)
     for maha in mahadashas:
         if maha.start <= target_dt < maha.end:
-            antardashas = get_antardashas(maha)
+            antardashas = get_antardashas(maha, whole_mahadasha=True)
             for antar in antardashas:
                 if antar.start <= target_dt < antar.end:
                     return {"mahadasha": maha, "antardasha": antar}

@@ -198,6 +198,7 @@ def kp(
     nodes: str = Query("mean", description="mean or true Rahu/Ketu"),
     horary: Optional[int] = Query(None, ge=1, description="KP horary number, any whole number (divided by 249, remainder 0 = 249)"),
     horary_method: str = Query("rising", description="rising (houses of the moment that degree rises) or rotate (the moment's houses turned)"),
+    node_agents: str = Query("sign_lord", description="Rahu/Ketu act for: sign_lord (only) or full (also conjoined and aspecting planets)"),
 ):
     """
     Krishnamurti Paddhati for one moment and place: Placidus cusps and
@@ -212,7 +213,12 @@ def kp(
     dt = datetime.fromisoformat(f"{date}T{time}").replace(tzinfo=timezone.utc)
     if horary_method not in ("rising", "rotate"):
         raise HTTPException(status_code=400, detail="horary_method must be 'rising' or 'rotate'")
-    return get_kp(to_julian_day(dt), lat, lon, ayanamsa=ayanamsa, nodes=nodes, horary=horary, horary_method=horary_method)
+    if node_agents not in ("sign_lord", "full"):
+        raise HTTPException(status_code=400, detail="node_agents must be 'sign_lord' or 'full'")
+    return get_kp(
+        to_julian_day(dt), lat, lon, ayanamsa=ayanamsa, nodes=nodes,
+        horary=horary, horary_method=horary_method, node_agent_mode=node_agents,
+    )
 
 
 @app.get("/kp/horary-table")
@@ -262,7 +268,7 @@ def dasha(
     current = {"mahadasha": None, "antardasha": None, "pratyantardasha": None}
     for m in mahas:
         item = pack(m)
-        antars = get_antardashas(m)
+        antars = get_antardashas(m, whole_mahadasha=True)
         item["antardashas"] = [pack(a) for a in antars]
         out.append(item)
         if item["current"]:

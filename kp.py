@@ -129,8 +129,45 @@ def _placidus_cusps(jd_ut: float, lat: float, lon: float) -> List[float]:
     return [c % 360.0 for c in cusps[:12]]
 
 
+# Vedic (sign) aspects beyond the 7th, which every planet casts
+SPECIAL_ASPECTS = {"mars": (4, 8), "jupiter": (5, 9), "saturn": (3, 10)}
+NODE_AGENT_MODES = ("sign_lord", "full")
+
+
+def _aspects_sign(planet: str, from_sign: int, to_sign: int) -> bool:
+    """Does `planet` in from_sign aspect to_sign (whole-sign, Vedic drishti)?"""
+    nth = (to_sign - from_sign) % 12 + 1
+    return nth == 7 or nth in SPECIAL_ASPECTS.get(planet, ())
+
+
+def node_agents(planet_sign: Dict[str, int], planet_sign_lord: Dict[str, str]) -> Dict[str, List[dict]]:
+    """Whom Rahu and Ketu act for (KP): the lord of the sign they sit in, the
+    planets in the same sign, and the planets aspecting that sign."""
+    out: Dict[str, List[dict]] = {}
+    others = [g for g in GRAHAS if g not in ("rahu", "ketu")]
+    for node in ("rahu", "ketu"):
+        sign = planet_sign[node]
+        agents = [{"planet": planet_sign_lord[node], "why": "sign lord"}]
+        for g in others:
+            if planet_sign[g] == sign:
+                agents.append({"planet": g, "why": "conjoined"})
+            elif _aspects_sign(g, planet_sign[g], sign):
+                agents.append({"planet": g, "why": "aspect"})
+        # one entry per planet (the sign lord can also be conjoined / aspecting)
+        seen: Dict[str, dict] = {}
+        for a in agents:
+            if a["planet"] in seen:
+                if a["why"] not in seen[a["planet"]]["why"]:
+                    seen[a["planet"]]["why"] += ", " + a["why"]
+            else:
+                seen[a["planet"]] = dict(a)
+        out[node] = list(seen.values())
+    return out
+
+
 def _significations(
-    planet_houses: Dict[str, int], planet_star: Dict[str, str], planet_sign_lord: Dict[str, str], cusps_signs: List[int]
+    planet_houses: Dict[str, int], planet_star: Dict[str, str], planet_sign_lord: Dict[str, str], cusps_signs: List[int],
+    agents: Optional[Dict[str, List[dict]]] = None,
 ):
     """KP significators.
 
@@ -148,6 +185,13 @@ def _significations(
       2  the occupants
       3  planets in the star of the owner of the house
       4  the owner
+
+    agents (Settings → KP → Rahu / Ketu: Full): Rahu and Ketu also act for
+    the planets they are conjoined with or aspected by, and for their sign
+    lord's occupation too. A node then occupies its own house AND the houses
+    its agents occupy, and owns what its agents own - so a planet in a node's
+    star picks those houses up as well (levels A and C). By house, the four
+    levels are then read the same way from every planet's A-D.
     """
     owns: Dict[str, List[int]] = {g: [] for g in GRAHAS}
     owner_of_house: Dict[int, str] = {}
@@ -158,15 +202,37 @@ def _significations(
     for node in ("rahu", "ketu"):
         owns[node] = list(owns[planet_sign_lord[node]])
 
+    # the houses each planet occupies: its own - and for a node acting as
+    # an agent, its agents' as well
+    occupies: Dict[str, List[int]] = {g: [planet_houses[g]] for g in GRAHAS}
+    if agents:
+        for node in ("rahu", "ketu"):
+            ag = [a["planet"] for a in agents[node]]
+            occupies[node] = sorted(set([planet_houses[node]] + [planet_houses[x] for x in ag]))
+            owns[node] = sorted(set(h for x in ag for h in owns[x]))
+
     by_planet = {}
     for g in GRAHAS:
         star = planet_star[g]
-        a = [planet_houses[star]]
-        b = [planet_houses[g]]
+        a = sorted(set(occupies[star]))
+        b = sorted(set(occupies[g]))
         c = sorted(set(owns[star]))
         d = sorted(set(owns[g]))
         every = sorted(set(a + b + c + d))
         by_planet[g] = {"A": a, "B": b, "C": c, "D": d, "all": every}
+
+    if agents:
+        # read each house's four levels back from the planets' A-D
+        by_house = {}
+        for h in range(1, 13):
+            by_house[h] = {
+                "L1": [g for g in GRAHAS if h in by_planet[g]["A"]],
+                "L2": [g for g in GRAHAS if h in by_planet[g]["B"]],
+                "L3": [g for g in GRAHAS if h in by_planet[g]["C"]],
+                "L4": [g for g in GRAHAS if h in by_planet[g]["D"]],
+                "owner": owner_of_house[h],
+            }
+        return by_planet, by_house
 
     occupants = {h: [g for g in GRAHAS if planet_houses[g] == h] for h in range(1, 13)}
     in_star_of = lambda lords: [g for g in GRAHAS if planet_star[g] in lords]  # noqa: E731
@@ -299,7 +365,7 @@ def _rising_time(jd_ut: float, lat: float, lon: float, target: float) -> Optiona
 
 def get_kp(
     jd_ut: float, lat: float, lon: float, ayanamsa: str = "kp", nodes: str = "mean",
-    horary: Optional[int] = None, horary_method: str = "rising",
+    horary: Optional[int] = None, horary_method: str = "rising", node_agent_mode: str = "sign_lord",
 ) -> dict:
     """The whole KP picture for one moment and place.
 
@@ -310,7 +376,13 @@ def get_kp(
               degree rises at the place (Krishnamurti's way, the usual one)
       rotate  the question moment's own cusps, turned so the 1st cusp sits on
               that degree (every house keeps its size)
-    The planets and the Ruling Planets stay those of the real moment."""
+    The planets and the Ruling Planets stay those of the real moment.
+
+    node_agent_mode: "sign_lord" - Rahu/Ketu act only for their sign lord
+    (its ownership); "full" - also for conjoined and aspecting planets (see
+    _significations)."""
+    if node_agent_mode not in NODE_AGENT_MODES:
+        raise ValueError(f"Unknown node agent mode '{node_agent_mode}'. Choose one of: {list(NODE_AGENT_MODES)}")
     if ayanamsa not in KP_AYANAMSAS:
         raise ValueError(f"Unknown KP ayanamsa '{ayanamsa}'. Choose one of: {list(KP_AYANAMSAS)}")
     swe.set_sid_mode(KP_AYANAMSAS[ayanamsa], 0, 0)
@@ -381,11 +453,16 @@ def get_kp(
         cusps.append(cp)
 
     by_key = {p["key"]: p for p in planets}
+    agents = node_agents(
+        planet_sign={g: by_key[g]["sign"] for g in GRAHAS},
+        planet_sign_lord={g: by_key[g]["sign_lord"] for g in GRAHAS},
+    )
     by_planet, by_house = _significations(
         planet_houses={g: by_key[g]["house"] for g in GRAHAS},
         planet_star={g: by_key[g]["star_lord"] for g in GRAHAS},
         planet_sign_lord={g: by_key[g]["sign_lord"] for g in GRAHAS},
         cusps_signs=[c["sign"] for c in cusps],
+        agents=agents if node_agent_mode == "full" else None,
     )
     # Ruling Planets: always the real moment's Lagna, even in a horary chart
     rp = ruling_planets(
@@ -404,6 +481,8 @@ def get_kp(
         "significators": {"by_planet": by_planet, "by_house": {str(h): v for h, v in by_house.items()}},
         "ruling_planets": rp,
         "horary": horary_info,
+        # whom Rahu / Ketu act for; used in the significators only in "full"
+        "node_agents": {"mode": node_agent_mode, **agents},
     }
 
 
