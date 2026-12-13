@@ -100,9 +100,14 @@ create table if not exists public.saved_charts (
   location_name         text not null default '',
   chart_style           text,                         -- north_indian / south_indian / circular
   show_planetary_nodes  boolean,
+  horary_number         int check (horary_number >= 1), -- prashna: KP horary number, any whole number (divided by 249)
   created_at            timestamptz not null default now(),
   last_opened_at        timestamptz
 );
+
+-- columns added after the table was first made: databases set up earlier
+-- get them here (does nothing when the column is already there)
+alter table public.saved_charts add column if not exists horary_number int check (horary_number >= 1);
 
 create index if not exists saved_charts_user_idx on public.saved_charts (user_id, created_at desc);
 

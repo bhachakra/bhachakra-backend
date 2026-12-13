@@ -36,7 +36,7 @@ create table if not exists public.journal_entries (
   location_name  text,
 
   -- prashna only
-  kp_number      int check (kp_number between 1 and 249),
+  kp_number      int check (kp_number >= 1), -- KP horary number: any whole number (divided by 249)
   judgement      text,                     -- what was read from the chart
   outcome        text,                     -- what actually happened
   outcome_date   date,
@@ -49,6 +49,12 @@ create table if not exists public.journal_entries (
   constraint prashna_needs_time_and_place
     check (kind <> 'prashna' or (has_time and lat is not null and lon is not null))
 );
+
+-- changes made after the table was first made: databases set up earlier
+-- get them here (safe to run again)
+--   KP horary number: any whole number now, not only 1-249
+alter table public.journal_entries drop constraint if exists journal_entries_kp_number_check;
+alter table public.journal_entries add constraint journal_entries_kp_number_check check (kp_number >= 1);
 
 create index if not exists journal_entries_user_person_idx
   on public.journal_entries (user_id, person_id, moment);

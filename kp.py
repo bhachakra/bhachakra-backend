@@ -22,6 +22,7 @@ the same way into 9 sub-subs. (Over the whole zodiac this gives KP's familiar
 table of 249 numbered sub divisions.)
 """
 from dataclasses import dataclass, field
+from fractions import Fraction
 from typing import Dict, List, Optional
 
 import swisseph as swe
@@ -218,14 +219,136 @@ def ruling_planets(jd_ut: float, lat: float, lon: float, asc_lon: float, moon_lo
     return rp
 
 
-def get_kp(jd_ut: float, lat: float, lon: float, ayanamsa: str = "kp", nodes: str = "mean") -> dict:
-    """The whole KP picture for one moment and place."""
+# ---- KP horary numbers (1-249) ---------------------------------------------
+#
+# The 249 numbers are the KP subs in zodiac order from 0° Aries. A sub that
+# crosses a sign boundary is split in two there (each part belongs to a
+# different sign lord), which turns the 243 subs (27 stars x 9) into 249.
+# Worked exactly (fractions), so boundaries such as 30° don't drift.
+
+def _horary_table() -> List[dict]:
+    nak = Fraction(40, 3)
+    bounds = {Fraction(30 * k) for k in range(12)}
+    for n in range(27):
+        pos = nak * n
+        i0 = n % 9  # the star's lord starts its own subs
+        for k in range(9):
+            bounds.add(pos)
+            pos += nak * DASHA_YEARS[DASHA_ORDER[(i0 + k) % 9]] / 120
+    edges = sorted(b for b in bounds if b < 360) + [Fraction(360)]
+    table = []
+    for i in range(len(edges) - 1):
+        start, end = edges[i], edges[i + 1]
+        lords = kp_lords(float(start + (end - start) / 2))
+        table.append({
+            "number": i + 1,
+            "start": float(start),
+            "end": float(end),
+            "sign": int(start // 30) + 1,
+            "sign_lord": lords.sign,
+            "star_lord": lords.star,
+            "sub_lord": lords.sub,
+        })
+    return table
+
+
+HORARY_TABLE = _horary_table()
+assert len(HORARY_TABLE) == 249, len(HORARY_TABLE)
+HORARY_METHODS = ("rising", "rotate")
+
+
+def horary_number(given: int) -> int:
+    """Any whole number -> 1..249: the remainder after dividing by 249, with a
+    remainder of 0 counting as 249."""
+    r = given % 249
+    return 249 if r == 0 else r
+
+
+def _asc(jd_ut: float, lat: float, lon: float) -> float:
+    _cusps, ascmc = swe.houses_ex(jd_ut, lat, lon, b"P", swe.FLG_SIDEREAL)
+    return ascmc[0] % 360.0
+
+
+def _rising_time(jd_ut: float, lat: float, lon: float, target: float) -> Optional[float]:
+    """The moment nearest jd_ut (within half a day either side) when the
+    sidereal longitude `target` is rising at the place."""
+    def gap(jd):  # how far the Ascendant is past the target, -180..180
+        return (_asc(jd, lat, lon) - target + 540.0) % 360.0 - 180.0
+
+    step = 5.0 / 1440.0  # 5 minutes - the Ascendant moves well under 30° in that
+    best = None
+    jd, g = jd_ut - 0.5, gap(jd_ut - 0.5)
+    while jd < jd_ut + 0.5:
+        jd2 = jd + step
+        g2 = gap(jd2)
+        # crosses the target going forward (not the jump from +180 to -180)
+        if g <= 0 < g2 and g2 - g < 90:
+            lo, hi = jd, jd2
+            for _ in range(40):
+                mid = (lo + hi) / 2
+                if gap(mid) <= 0:
+                    lo = mid
+                else:
+                    hi = mid
+            t = (lo + hi) / 2
+            if best is None or abs(t - jd_ut) < abs(best - jd_ut):
+                best = t
+        jd, g = jd2, g2
+    return best
+
+
+def get_kp(
+    jd_ut: float, lat: float, lon: float, ayanamsa: str = "kp", nodes: str = "mean",
+    horary: Optional[int] = None, horary_method: str = "rising",
+) -> dict:
+    """The whole KP picture for one moment and place.
+
+    horary: a KP horary number (any whole number; see horary_number). The
+    1st cusp then starts where that number's sub starts, and cusps 2-12 come
+    from horary_method:
+      rising  the Placidus cusps of the moment nearest the question when that
+              degree rises at the place (Krishnamurti's way, the usual one)
+      rotate  the question moment's own cusps, turned so the 1st cusp sits on
+              that degree (every house keeps its size)
+    The planets and the Ruling Planets stay those of the real moment."""
     if ayanamsa not in KP_AYANAMSAS:
         raise ValueError(f"Unknown KP ayanamsa '{ayanamsa}'. Choose one of: {list(KP_AYANAMSAS)}")
     swe.set_sid_mode(KP_AYANAMSAS[ayanamsa], 0, 0)
     ayan_value = swe.get_ayanamsa_ut(jd_ut)
 
-    cusp_lons = _placidus_cusps(jd_ut, lat, lon)
+    moment_cusps = _placidus_cusps(jd_ut, lat, lon)
+    cusp_lons = moment_cusps
+    horary_info = None
+    if horary is not None:
+        if horary_method not in HORARY_METHODS:
+            raise ValueError(f"Unknown horary method '{horary_method}'. Choose one of: {list(HORARY_METHODS)}")
+        n = horary_number(horary)
+        row = HORARY_TABLE[n - 1]
+        # a hair (0.004") past the sub's start: the start itself, in floating
+        # point, can land a few billionths inside the sub before it
+        target = row["start"] + 1e-6
+        rises_jd = None
+        if horary_method == "rising":
+            rises_jd = _rising_time(jd_ut, lat, lon, target)
+            if rises_jd is not None:
+                cusp_lons = _placidus_cusps(rises_jd, lat, lon)
+                cusp_lons[0] = target  # exact, not the search's last digits
+        if horary_method == "rotate" or rises_jd is None:
+            # also the fallback where the degree never rises (near the poles)
+            turn = target - moment_cusps[0]
+            cusp_lons = [(c + turn) % 360.0 for c in moment_cusps]
+        horary_info = {
+            "given": horary,
+            "number": n,
+            "method": horary_method if (horary_method == "rotate" or rises_jd is not None) else "rotate",
+            "start_longitude": round(target, 6),
+            "sign": row["sign"],
+            "sign_lord": row["sign_lord"],
+            "star_lord": row["star_lord"],
+            "sub_lord": row["sub_lord"],
+            # rising: when that degree rises (UTC, ISO); the houses are of this moment
+            "rises_at": swe_jd_to_iso(rises_jd) if rises_jd is not None else None,
+        }
     flags = swe.FLG_SWIEPH | swe.FLG_SPEED | swe.FLG_SIDEREAL
 
     raw = {}
@@ -264,8 +387,9 @@ def get_kp(jd_ut: float, lat: float, lon: float, ayanamsa: str = "kp", nodes: st
         planet_sign_lord={g: by_key[g]["sign_lord"] for g in GRAHAS},
         cusps_signs=[c["sign"] for c in cusps],
     )
+    # Ruling Planets: always the real moment's Lagna, even in a horary chart
     rp = ruling_planets(
-        jd_ut, lat, lon, cusp_lons[0], by_key["moon"]["longitude"],
+        jd_ut, lat, lon, moment_cusps[0], by_key["moon"]["longitude"],
         {n: by_key[n]["sign_lord"] for n in ("rahu", "ketu")},
     )
 
@@ -279,4 +403,14 @@ def get_kp(jd_ut: float, lat: float, lon: float, ayanamsa: str = "kp", nodes: st
         "planets": planets,
         "significators": {"by_planet": by_planet, "by_house": {str(h): v for h, v in by_house.items()}},
         "ruling_planets": rp,
+        "horary": horary_info,
     }
+
+
+def swe_jd_to_iso(jd_ut: float) -> str:
+    y, m, d, h = swe.revjul(jd_ut, swe.GREG_CAL)
+    secs = int(round(h * 3600))
+    if secs >= 86400:  # rounding up past midnight: let the calendar roll over
+        y, m, d, _ = swe.revjul(jd_ut + 0.5 / 86400, swe.GREG_CAL)
+        secs = 0
+    return f"{y:04d}-{m:02d}-{d:02d}T{secs // 3600:02d}:{secs % 3600 // 60:02d}:{secs % 60:02d}Z"

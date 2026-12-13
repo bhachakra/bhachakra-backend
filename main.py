@@ -20,7 +20,7 @@ from supabase import Client
 from vargas import compute_varga, VARGA_NAMES
 from strength import compute_all as compute_strength, VIMSOPAKA_SCHEMES
 from auth import get_current_user_id, get_supabase_client
-from kp import get_kp, KP_AYANAMSAS
+from kp import get_kp, KP_AYANAMSAS, HORARY_TABLE
 from motion import router as motion_router
 
 app = FastAPI(title="Bhachakra API")
@@ -196,6 +196,8 @@ def kp(
     lon: float = Query(..., ge=-180, le=180),
     ayanamsa: str = Query("kp", description="kp (Krishnamurti) or kp_new"),
     nodes: str = Query("mean", description="mean or true Rahu/Ketu"),
+    horary: Optional[int] = Query(None, ge=1, description="KP horary number, any whole number (divided by 249, remainder 0 = 249)"),
+    horary_method: str = Query("rising", description="rising (houses of the moment that degree rises) or rotate (the moment's houses turned)"),
 ):
     """
     Krishnamurti Paddhati for one moment and place: Placidus cusps and
@@ -208,7 +210,16 @@ def kp(
     if nodes not in ("mean", "true"):
         raise HTTPException(status_code=400, detail="nodes must be 'mean' or 'true'")
     dt = datetime.fromisoformat(f"{date}T{time}").replace(tzinfo=timezone.utc)
-    return get_kp(to_julian_day(dt), lat, lon, ayanamsa=ayanamsa, nodes=nodes)
+    if horary_method not in ("rising", "rotate"):
+        raise HTTPException(status_code=400, detail="horary_method must be 'rising' or 'rotate'")
+    return get_kp(to_julian_day(dt), lat, lon, ayanamsa=ayanamsa, nodes=nodes, horary=horary, horary_method=horary_method)
+
+
+@app.get("/kp/horary-table")
+def kp_horary_table():
+    """The 249 KP horary numbers: each one's degree range (sidereal) and its
+    sign, star and sub lords."""
+    return HORARY_TABLE
 
 
 @app.get("/dasha")
