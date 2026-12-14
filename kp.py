@@ -140,18 +140,45 @@ def _aspects_sign(planet: str, from_sign: int, to_sign: int) -> bool:
     return nth == 7 or nth in SPECIAL_ASPECTS.get(planet, ())
 
 
-def node_agents(planet_sign: Dict[str, int], planet_sign_lord: Dict[str, str]) -> Dict[str, List[dict]]:
+NODE_CONJ_MODES = ("sign", "orb")
+NODE_ASPECT_MODES = ("vedic", "degree")
+DEGREE_ASPECTS = (60, 90, 120, 180)  # sextile, square, trine, opposition
+
+
+def node_agents(
+    planet_sign: Dict[str, int], planet_sign_lord: Dict[str, str], planet_lon: Optional[Dict[str, float]] = None,
+    conj: str = "sign", aspect: str = "vedic", orb: float = 5.0,
+) -> Dict[str, List[dict]]:
     """Whom Rahu and Ketu act for (KP): the lord of the sign they sit in, the
-    planets in the same sign, and the planets aspecting that sign."""
+    planets conjoined with them and the planets aspecting them.
+
+    conj    sign: in the same sign · orb: within `orb` degrees (any sign)
+    aspect  vedic: whole-sign Vedic aspects (7th; Mars 4/8, Jupiter 5/9,
+            Saturn 3/10) · degree: 60°, 90°, 120° or 180° within `orb`"""
+    if conj not in NODE_CONJ_MODES or aspect not in NODE_ASPECT_MODES:
+        raise ValueError("conj must be sign|orb, aspect vedic|degree")
+    if (conj == "orb" or aspect == "degree") and planet_lon is None:
+        raise ValueError("degree-based options need the planets' longitudes")
+
+    def gap(a: str, b: str) -> float:  # angular distance 0-180
+        d = abs(planet_lon[a] - planet_lon[b]) % 360.0
+        return 360.0 - d if d > 180.0 else d
+
     out: Dict[str, List[dict]] = {}
     others = [g for g in GRAHAS if g not in ("rahu", "ketu")]
     for node in ("rahu", "ketu"):
         sign = planet_sign[node]
         agents = [{"planet": planet_sign_lord[node], "why": "sign lord"}]
         for g in others:
-            if planet_sign[g] == sign:
+            conjoined = planet_sign[g] == sign if conj == "sign" else gap(g, node) <= orb
+            if conjoined:
                 agents.append({"planet": g, "why": "conjoined"})
-            elif _aspects_sign(g, planet_sign[g], sign):
+                continue
+            if aspect == "vedic":
+                aspecting = planet_sign[g] != sign and _aspects_sign(g, planet_sign[g], sign)
+            else:
+                aspecting = any(abs(gap(g, node) - a) <= orb for a in DEGREE_ASPECTS)
+            if aspecting:
                 agents.append({"planet": g, "why": "aspect"})
         # one entry per planet (the sign lord can also be conjoined / aspecting)
         seen: Dict[str, dict] = {}
@@ -366,6 +393,7 @@ def _rising_time(jd_ut: float, lat: float, lon: float, target: float) -> Optiona
 def get_kp(
     jd_ut: float, lat: float, lon: float, ayanamsa: str = "kp", nodes: str = "mean",
     horary: Optional[int] = None, horary_method: str = "rising", node_agent_mode: str = "sign_lord",
+    node_conj: str = "sign", node_aspect: str = "vedic", node_orb: float = 5.0,
 ) -> dict:
     """The whole KP picture for one moment and place.
 
@@ -456,6 +484,8 @@ def get_kp(
     agents = node_agents(
         planet_sign={g: by_key[g]["sign"] for g in GRAHAS},
         planet_sign_lord={g: by_key[g]["sign_lord"] for g in GRAHAS},
+        planet_lon={g: by_key[g]["longitude"] for g in GRAHAS},
+        conj=node_conj, aspect=node_aspect, orb=node_orb,
     )
     by_planet, by_house = _significations(
         planet_houses={g: by_key[g]["house"] for g in GRAHAS},
@@ -482,7 +512,7 @@ def get_kp(
         "ruling_planets": rp,
         "horary": horary_info,
         # whom Rahu / Ketu act for; used in the significators only in "full"
-        "node_agents": {"mode": node_agent_mode, **agents},
+        "node_agents": {"mode": node_agent_mode, "conj": node_conj, "aspect": node_aspect, "orb": node_orb, **agents},
     }
 
 
@@ -493,3 +523,170 @@ def swe_jd_to_iso(jd_ut: float) -> str:
         y, m, d, _ = swe.revjul(jd_ut + 0.5 / 86400, swe.GREG_CAL)
         secs = 0
     return f"{y:04d}-{m:02d}-{d:02d}T{secs // 3600:02d}:{secs % 3600 // 60:02d}:{secs % 60:02d}Z"
+
+
+# ---- KP timing: transits through ruling-planet zones -------------------------
+
+TRANSIT_BODIES = {"sun": swe.SUN, "moon": swe.MOON}
+# how far each body moves between checks (well under a sub, so none is missed)
+TRANSIT_STEP_DAYS = {"sun": 0.25, "moon": 0.01}
+
+
+def transit_windows(
+    jd_start: float, jd_end: float, body: str, lords: List[str], ayanamsa: str = "kp", match: str = "sign_star_sub",
+) -> List[dict]:
+    """The stretches between jd_start and jd_end when `body` (sun or moon)
+    sits where all of its sign, star and sub lords are in `lords` (KP timing:
+    the Sun gives the month, the Moon the day). match="star_sub" ignores the
+    sign lord. Boundaries are found to about a minute."""
+    if body not in TRANSIT_BODIES:
+        raise ValueError(f"Unknown body '{body}'. Choose one of: {list(TRANSIT_BODIES)}")
+    if ayanamsa not in KP_AYANAMSAS:
+        raise ValueError(f"Unknown KP ayanamsa '{ayanamsa}'. Choose one of: {list(KP_AYANAMSAS)}")
+    if match not in ("sign_star_sub", "star_sub"):
+        raise ValueError("match must be 'sign_star_sub' or 'star_sub'")
+    swe.set_sid_mode(KP_AYANAMSAS[ayanamsa], 0, 0)
+    flags = swe.FLG_SWIEPH | swe.FLG_SIDEREAL
+    want = set(lords)
+
+    def lords_at(jd):
+        lon = swe.calc_ut(jd, TRANSIT_BODIES[body], flags)[0][0]
+        return kp_lords(lon)
+
+    def ok(jd):
+        L = lords_at(jd)
+        need = [L.star, L.sub] + ([L.sign] if match == "sign_star_sub" else [])
+        return all(x in want for x in need)
+
+    def edge(a, b, inside_at_a):  # where ok() flips, between a and b
+        for _ in range(30):
+            m = (a + b) / 2
+            if ok(m) == inside_at_a:
+                a = m
+            else:
+                b = m
+        return (a + b) / 2
+
+    out: List[dict] = []
+    step = TRANSIT_STEP_DAYS[body]
+    jd, inside = jd_start, ok(jd_start)
+    began = jd_start if inside else None
+    while jd < jd_end:
+        nxt = min(jd + step, jd_end)
+        now_in = ok(nxt)
+        if now_in != inside:
+            t = edge(jd, nxt, inside)
+            if now_in:
+                began = t
+            else:
+                out.append((began, t))
+                began = None
+            inside = now_in
+        jd = nxt
+    if inside and began is not None:
+        out.append((began, jd_end))
+
+    result = []
+    for a, b in out:
+        L = lords_at((a + b) / 2)
+        result.append({
+            "start": swe_jd_to_iso(a), "end": swe_jd_to_iso(b),
+            "sign_lord": L.sign, "star_lord": L.star, "sub_lord": L.sub,
+        })
+    return result
+
+
+# ---- KP birth-time rectification with the Ruling Planets ---------------------
+
+def rectify_windows(
+    jd_birth: float, lat: float, lon: float, minutes: float, lords: List[str],
+    ayanamsa: str = "kp", match: str = "sign_star_sub",
+) -> List[dict]:
+    """Within `minutes` either side of jd_birth, the stretches when the
+    Lagna's sign, star and sub lords are all among `lords` (the Ruling
+    Planets at the moment of judgment). match="star_sub" ignores the sign
+    lord. Each stretch also says whether the Moon's sign and star lords are
+    among them (a cross-check). Boundaries are found to about a second."""
+    if ayanamsa not in KP_AYANAMSAS:
+        raise ValueError(f"Unknown KP ayanamsa '{ayanamsa}'. Choose one of: {list(KP_AYANAMSAS)}")
+    if match not in ("sign_star_sub", "star_sub"):
+        raise ValueError("match must be 'sign_star_sub' or 'star_sub'")
+    swe.set_sid_mode(KP_AYANAMSAS[ayanamsa], 0, 0)
+    want = set(lords)
+
+    def lagna(jd):
+        return _asc(jd, lat, lon)
+
+    def ok(jd):
+        L = kp_lords(lagna(jd))
+        need = [L.star, L.sub] + ([L.sign] if match == "sign_star_sub" else [])
+        return all(x in want for x in need)
+
+    def edge(a, b, inside_at_a):
+        for _ in range(25):
+            m = (a + b) / 2
+            if ok(m) == inside_at_a:
+                a = m
+            else:
+                b = m
+        return (a + b) / 2
+
+    jd0, jd1 = jd_birth - minutes / 1440.0, jd_birth + minutes / 1440.0
+    step = 20.0 / 86400.0  # 20 seconds - the Lagna moves about 5 arc-minutes
+    spans = []
+    jd, inside = jd0, ok(jd0)
+    began = jd0 if inside else None
+    while jd < jd1:
+        nxt = min(jd + step, jd1)
+        now_in = ok(nxt)
+        if now_in != inside:
+            t = edge(jd, nxt, inside)
+            if now_in:
+                began = t
+            else:
+                spans.append((began, t))
+                began = None
+            inside = now_in
+        jd = nxt
+    if inside and began is not None:
+        spans.append((began, jd1))
+
+    flags = swe.FLG_SWIEPH | swe.FLG_SIDEREAL
+    out = []
+    for a, b in spans:
+        mid = (a + b) / 2
+        L = kp_lords(lagna(mid))
+        moon = kp_lords(swe.calc_ut(mid, swe.MOON, flags)[0][0])
+        out.append({
+            "start": swe_jd_to_iso(a), "end": swe_jd_to_iso(b),
+            "lagna_from": round(lagna(a), 4), "lagna_to": round(lagna(b), 4),
+            "sign_lord": L.sign, "star_lord": L.star, "sub_lord": L.sub,
+            "moon_sign_lord": moon.sign, "moon_star_lord": moon.star,
+            "moon_ok": moon.sign in want and moon.star in want,
+            "minutes_from_given": round((mid - jd_birth) * 1440.0, 1),
+        })
+    return out
+
+
+def asc_curve(jd_birth: float, lat: float, lon: float, minutes: float, ayanamsa: str = "kp", step_seconds: float = 10.0) -> dict:
+    """The sidereal Lagna every `step_seconds` from `minutes` before jd_birth
+    to `minutes` after (step-by-step BTR: the app turns a chosen Lagna
+    degree back into a time from this). Longitudes are unwrapped - they keep
+    counting past 360 - so the curve only ever rises."""
+    if ayanamsa not in KP_AYANAMSAS:
+        raise ValueError(f"Unknown KP ayanamsa '{ayanamsa}'. Choose one of: {list(KP_AYANAMSAS)}")
+    swe.set_sid_mode(KP_AYANAMSAS[ayanamsa], 0, 0)
+    n = int(round(2 * minutes * 60 / step_seconds))
+    start = jd_birth - minutes / 1440.0
+    out, prev = [], None
+    for i in range(n + 1):
+        a = _asc(start + i * step_seconds / 86400.0, lat, lon)
+        if prev is not None:
+            while a < prev - 180.0:
+                a += 360.0
+        out.append(round(a, 6))
+        prev = a
+    return {
+        "start": swe_jd_to_iso(start), "step_seconds": step_seconds,
+        "given_index": n // 2, "asc": out,
+    }

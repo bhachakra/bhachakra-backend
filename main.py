@@ -20,7 +20,7 @@ from supabase import Client
 from vargas import compute_varga, VARGA_NAMES
 from strength import compute_all as compute_strength, VIMSOPAKA_SCHEMES
 from auth import get_current_user_id, get_supabase_client
-from kp import get_kp, KP_AYANAMSAS, HORARY_TABLE
+from kp import get_kp, KP_AYANAMSAS, HORARY_TABLE, transit_windows, rectify_windows, asc_curve
 from motion import router as motion_router
 
 app = FastAPI(title="Bhachakra API")
@@ -199,6 +199,9 @@ def kp(
     horary: Optional[int] = Query(None, ge=1, description="KP horary number, any whole number (divided by 249, remainder 0 = 249)"),
     horary_method: str = Query("rising", description="rising (houses of the moment that degree rises) or rotate (the moment's houses turned)"),
     node_agents: str = Query("sign_lord", description="Rahu/Ketu act for: sign_lord (only) or full (also conjoined and aspecting planets)"),
+    node_conj: str = Query("sign", description="full: conjoined = sign (same sign) or orb (within node_orb degrees)"),
+    node_aspect: str = Query("vedic", description="full: aspects = vedic (whole-sign) or degree (60/90/120/180 within node_orb)"),
+    node_orb: float = Query(5.0, gt=0, le=15, description="orb in degrees for the degree-based options"),
 ):
     """
     Krishnamurti Paddhati for one moment and place: Placidus cusps and
@@ -215,10 +218,87 @@ def kp(
         raise HTTPException(status_code=400, detail="horary_method must be 'rising' or 'rotate'")
     if node_agents not in ("sign_lord", "full"):
         raise HTTPException(status_code=400, detail="node_agents must be 'sign_lord' or 'full'")
+    if node_conj not in ("sign", "orb") or node_aspect not in ("vedic", "degree"):
+        raise HTTPException(status_code=400, detail="node_conj must be sign|orb and node_aspect vedic|degree")
     return get_kp(
         to_julian_day(dt), lat, lon, ayanamsa=ayanamsa, nodes=nodes,
         horary=horary, horary_method=horary_method, node_agent_mode=node_agents,
+        node_conj=node_conj, node_aspect=node_aspect, node_orb=node_orb,
     )
+
+
+@app.get("/kp/transit")
+def kp_transit(
+    start: str = Query(..., description="UTC start, ISO e.g. 2027-03-12T00:00:00Z"),
+    end: str = Query(..., description="UTC end, ISO"),
+    body: str = Query("sun", description="sun (month) or moon (day)"),
+    lords: str = Query(..., description="comma-separated planets, e.g. venus,moon,jupiter"),
+    ayanamsa: str = Query("kp", description="kp (KP Old) or kp_new"),
+    match: str = Query("sign_star_sub", description="sign_star_sub (all three lords) or star_sub"),
+):
+    """KP timing: when the Sun (or Moon) transits where its sign, star and
+    sub lords are all among `lords` - the fruitful significators."""
+    def parse(v):
+        return datetime.fromisoformat(v.replace("Z", "+00:00"))
+    try:
+        a, b = to_julian_day(parse(start)), to_julian_day(parse(end))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="start/end must be ISO date-times")
+    if b <= a:
+        raise HTTPException(status_code=400, detail="end must be after start")
+    max_days = 3700 if body == "sun" else 400
+    if b - a > max_days:
+        raise HTTPException(status_code=400, detail=f"at most {max_days} days for the {body}")
+    names = [x.strip().lower() for x in lords.split(",") if x.strip()]
+    try:
+        return transit_windows(a, b, body, names, ayanamsa=ayanamsa, match=match)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/kp/rectify")
+def kp_rectify(
+    date: str = Query(..., description="Recorded birth date (UTC) YYYY-MM-DD"),
+    time: str = Query(..., description="Recorded birth time (UTC) HH:MM:SS"),
+    lat: float = Query(..., ge=-90, le=90),
+    lon: float = Query(..., ge=-180, le=180),
+    minutes: float = Query(30, gt=0, le=240, description="search this many minutes either side"),
+    lords: str = Query(..., description="the Ruling Planets, comma-separated"),
+    ayanamsa: str = Query("kp", description="kp (KP Old) or kp_new"),
+    match: str = Query("sign_star_sub", description="sign_star_sub (all three Lagna lords) or star_sub"),
+):
+    """KP birth-time rectification: the times near the recorded one when the
+    Lagna's sign, star and sub lords are all Ruling Planets."""
+    try:
+        dt = datetime.fromisoformat(f"{date}T{time}+00:00")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="date/time must be YYYY-MM-DD and HH:MM:SS")
+    names = [x.strip().lower() for x in lords.split(",") if x.strip()]
+    try:
+        return rectify_windows(to_julian_day(dt), lat, lon, minutes, names, ayanamsa=ayanamsa, match=match)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/kp/asc-curve")
+def kp_asc_curve(
+    date: str = Query(..., description="Recorded birth date (UTC) YYYY-MM-DD"),
+    time: str = Query(..., description="Recorded birth time (UTC) HH:MM:SS"),
+    lat: float = Query(..., ge=-90, le=90),
+    lon: float = Query(..., ge=-180, le=180),
+    minutes: float = Query(30, gt=0, le=240),
+    ayanamsa: str = Query("kp", description="kp (KP Old) or kp_new"),
+):
+    """Step-by-step BTR: the sidereal Lagna every 10 seconds around the
+    recorded birth time."""
+    try:
+        dt = datetime.fromisoformat(f"{date}T{time}+00:00")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="date/time must be YYYY-MM-DD and HH:MM:SS")
+    try:
+        return asc_curve(to_julian_day(dt), lat, lon, minutes, ayanamsa=ayanamsa)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @app.get("/kp/horary-table")

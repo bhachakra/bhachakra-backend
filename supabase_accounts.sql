@@ -125,7 +125,28 @@ create policy "charts: update own" on public.saved_charts for update using (auth
 create policy "charts: delete own" on public.saved_charts for delete using (auth.uid() = user_id);
 
 
--- quick check - should list both tables with rls_enabled = true
+-- ---- KP question matters -------------------------------------------------
+-- One row per user: their changes to the standard KP matters (favourable /
+-- denying houses) and their own matters, as the app keeps them (JSON).
+create table if not exists public.kp_matters (
+  user_id     uuid primary key references auth.users(id) on delete cascade,
+  data        jsonb not null default '{}'::jsonb,
+  updated_at  timestamptz not null default now()
+);
+
+alter table public.kp_matters enable row level security;
+
+drop policy if exists "kp_matters: read own"   on public.kp_matters;
+drop policy if exists "kp_matters: insert own" on public.kp_matters;
+drop policy if exists "kp_matters: update own" on public.kp_matters;
+drop policy if exists "kp_matters: delete own" on public.kp_matters;
+create policy "kp_matters: read own"   on public.kp_matters for select using (auth.uid() = user_id);
+create policy "kp_matters: insert own" on public.kp_matters for insert with check (auth.uid() = user_id);
+create policy "kp_matters: update own" on public.kp_matters for update using (auth.uid() = user_id) with check (auth.uid() = user_id);
+create policy "kp_matters: delete own" on public.kp_matters for delete using (auth.uid() = user_id);
+
+
+-- quick check - should list all three tables with rls_enabled = true
 select tablename, rowsecurity as rls_enabled
 from pg_tables
-where schemaname = 'public' and tablename in ('profiles', 'saved_charts');
+where schemaname = 'public' and tablename in ('profiles', 'saved_charts', 'kp_matters');
