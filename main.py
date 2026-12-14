@@ -22,6 +22,7 @@ from strength import compute_all as compute_strength, VIMSOPAKA_SCHEMES
 from auth import get_current_user_id, get_supabase_client
 from kp import get_kp, KP_AYANAMSAS, HORARY_TABLE, transit_windows, rectify_windows, asc_curve
 from motion import router as motion_router
+from ingress import ingresses
 
 app = FastAPI(title="Bhachakra API")
 app.include_router(motion_router)  # /motion - declination and speed over time (motion.py)
@@ -370,6 +371,31 @@ def dasha(
         "mahadashas": out,
         "current": current,
     }
+
+
+@app.get("/ingresses")
+def get_ingresses(
+    planet: str = Query("saturn", pattern="^(sun|moon|mars|mercury|venus|jupiter|saturn|rahu|ketu)$"),
+    start: str = Query(..., description="ISO datetime (UTC) to start from, e.g. 1988-02-12T23:45:00"),
+    years: float = Query(100, ge=1, le=130),
+    ayanamsa: str = Query("lahiri"),
+    custom_ayanamsa_value: Optional[float] = Query(None),
+    nodes: str = Query("mean", pattern="^(mean|true)$"),
+):
+    """
+    Every sign change of a planet (sidereal) from `start` for `years` years,
+    retrograde re-entries included: the sign it starts in, then each
+    ingress's moment and the sign entered. Used for Sade Sati / Dhaiya.
+    """
+    if ayanamsa == "custom" and custom_ayanamsa_value is None:
+        raise HTTPException(400, "custom_ayanamsa_value is required when ayanamsa='custom'")
+    dt = datetime.fromisoformat(start.replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    jd = to_julian_day(dt)
+    # the Moon moves too fast for a 2-day step
+    step = 0.1 if planet == "moon" else 0.5 if planet in ("sun", "mercury", "venus") else 2.0
+    return ingresses(planet, jd, jd + years * 365.2425, ayanamsa, custom_ayanamsa_value, nodes, step)
 
 
 @app.get("/strength")
