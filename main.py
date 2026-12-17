@@ -23,6 +23,7 @@ from auth import get_current_user_id, get_supabase_client
 from kp import get_kp, KP_AYANAMSAS, HORARY_TABLE, transit_windows, rectify_windows, asc_curve
 from motion import router as motion_router
 from ingress import ingresses
+from upcoming import upcoming, NATAL_POINTS
 
 app = FastAPI(title="Bhachakra API")
 app.include_router(motion_router)  # /motion - declination and speed over time (motion.py)
@@ -396,6 +397,54 @@ def get_ingresses(
     # the Moon moves too fast for a 2-day step
     step = 0.1 if planet == "moon" else 0.5 if planet in ("sun", "mercury", "venus") else 2.0
     return ingresses(planet, jd, jd + years * 365.2425, ayanamsa, custom_ayanamsa_value, nodes, step)
+
+
+@app.get("/upcoming")
+def get_upcoming(
+    start: str = Query(..., description="ISO datetime (UTC) to start from"),
+    days: float = Query(30, ge=1, le=90),
+    zodiac: str = Query("sidereal", pattern="^(sidereal|tropical)$"),
+    ayanamsa: str = Query("lahiri"),
+    custom_ayanamsa_value: Optional[float] = Query(None),
+    nodes: str = Query("mean", pattern="^(mean|true)$"),
+    natal: Optional[str] = Query(None, description="ISO datetime (UTC) of the birth chart, for its hits"),
+    lat: Optional[float] = Query(None),
+    lon: Optional[float] = Query(None),
+    aspect_system: str = Query("vedic", pattern="^(vedic|western)$"),
+):
+    """
+    The journal band's "Coming up": sky events from `start` for `days` days
+    (sign changes, stations, nakshatra changes, amavasya/purnima, eclipses),
+    plus - with `natal`, `lat`, `lon` - the slow planets' hits on that birth
+    chart in the chosen aspect system. See upcoming.py.
+    """
+    if ayanamsa == "custom" and custom_ayanamsa_value is None:
+        raise HTTPException(400, "custom_ayanamsa_value is required when ayanamsa='custom'")
+
+    def jd_of(iso: str) -> float:
+        dt = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return to_julian_day(dt)
+
+    natal_chart = None
+    if natal:
+        if lat is None or lon is None:
+            raise HTTPException(400, "lat and lon are required with natal")
+        njd = jd_of(natal)
+        _, asc = get_ascendant_sign(njd, lat, lon, zodiac, ayanamsa, custom_ayanamsa_value)
+        natal_chart = {
+            "asc": asc,
+            "lon": {
+                p: get_planet_position(njd, p, zodiac=zodiac, ayanamsa=ayanamsa,
+                                       custom_ayanamsa_value=custom_ayanamsa_value, node_type=nodes).longitude
+                for p in NATAL_POINTS
+            },
+        }
+    return {
+        "events": upcoming(jd_of(start), days, zodiac, ayanamsa, custom_ayanamsa_value, nodes,
+                           natal_chart, aspect_system),
+    }
 
 
 @app.get("/strength")
