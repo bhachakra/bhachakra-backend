@@ -9,7 +9,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from datetime import datetime, timezone
 from typing import Optional
 
-from engine import get_planet_position, get_planet_full_position, to_julian_day, PLANETS, ZODIAC_SIGNS
+from engine import get_planet_position, get_planet_full_position, get_planetary_nodes, NODE_CAPABLE_PLANETS, to_julian_day, PLANETS, ZODIAC_SIGNS
 from panchanga import get_panchanga
 from dasha import get_current_mahadasha, get_antardashas, DashaPeriod
 from geocode import search_location, reverse_geocode
@@ -573,6 +573,42 @@ def houses(
             for c in cusps
         ],
     }
+
+
+@app.get("/nodes")
+def planetary_nodes(
+    date: str = Query(..., description="ISO date, e.g. 2026-07-25"),
+    time: str = Query("12:00:00"),
+    zodiac: str = Query("sidereal", pattern="^(sidereal|tropical)$"),
+    ayanamsa: str = Query("lahiri"),
+    custom_ayanamsa_value: Optional[float] = Query(None),
+    frame: str = Query("helio", pattern="^(helio|geo)$"),
+    method: str = Query("mean", pattern="^(mean|osculating)$"),
+):
+    """
+    Planetary nodes (Mercury - Pluto): where each planet's orbit crosses the
+    ecliptic - the "Show planetary nodes" option of the charts. Heliocentric
+    mean nodes by default (osculating for Pluto, as Swiss Ephemeris does).
+    """
+    if ayanamsa == "custom" and custom_ayanamsa_value is None:
+        raise HTTPException(400, "custom_ayanamsa_value is required when ayanamsa='custom'")
+    dt = datetime.fromisoformat(f"{date}T{time}").replace(tzinfo=timezone.utc)
+    jd = to_julian_day(dt)
+
+    def point(lon: float, sign_name: str, deg: float, nak: str, pada: int) -> dict:
+        return {"longitude": round(lon % 360, 4), "sign_number": ZODIAC_SIGNS.index(sign_name) + 1, "sign_name": sign_name,
+                "sign_degree": round(deg, 2), "nakshatra": nak, "nakshatra_pada": pada}
+
+    out = []
+    for body in NODE_CAPABLE_PLANETS:
+        n = get_planetary_nodes(jd, body, frame=frame, zodiac=zodiac, ayanamsa=ayanamsa, method=method,
+                                custom_ayanamsa_value=custom_ayanamsa_value)
+        out.append({
+            "body": body, "abbr": PLANET_ABBR[body], "symbol": PLANET_SYMBOL[body],
+            "ascending": point(n.ascending_longitude, n.sign_asc, n.asc_sign_degree, n.asc_nakshatra, n.asc_nakshatra_pada),
+            "descending": point(n.descending_longitude, n.sign_desc, n.desc_sign_degree, n.desc_nakshatra, n.desc_nakshatra_pada),
+        })
+    return {"date": date, "time": time, "zodiac": zodiac, "frame": frame, "method": method, "nodes": out}
 
 
 @app.get("/aspects")
