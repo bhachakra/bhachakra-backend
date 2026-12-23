@@ -6,6 +6,7 @@ Everything else in the app (panchanga, dashas, houses, aspects) is built
 on top of the position data this module returns - keep this module the
 single source of truth for "where is X, in frame Y, on date Z".
 """
+import os
 import swisseph as swe
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -26,6 +27,31 @@ PLANETS = {
     "neptune": swe.NEPTUNE,
     "pluto": swe.PLUTO,
 }
+
+# Points only the Western screen asks for (/positions?extra=chiron,lilith).
+# Chiron needs Swiss Ephemeris' asteroid files (ephe/seas_*.se1: 1200-3000);
+# Lilith is the mean lunar apogee, which needs no file.
+EXTRA_BODIES = {
+    "chiron": swe.CHIRON,
+    "lilith": swe.MEAN_APOG,
+}
+
+# The Swiss Ephemeris data folder: the asteroid files for Chiron. The
+# planets have no files there, so they stay on the built-in Moshier
+# ephemeris exactly as before (checked: identical to the arc-second).
+EPHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ephe")
+swe.set_ephe_path(EPHE_DIR)
+# Swiss Ephemeris keeps its settings per thread, and FastAPI answers each
+# request on a worker thread: set the folder once in every thread that asks
+# for an extra point (set_ephe_path resets its file cache, so not every call)
+import threading
+_ephe_ready = threading.local()
+
+
+def _ensure_ephe_path() -> None:
+    if not getattr(_ephe_ready, "done", False):
+        swe.set_ephe_path(EPHE_DIR)
+        _ephe_ready.done = True
 
 # Planets for which heliocentric/geocentric ORBITAL nodes make sense
 # (Sun has none; Moon's "node" is the lunar node, handled separately)
@@ -165,7 +191,11 @@ def get_planet_position(
         return BodyPosition("ketu", lon, -xx[1], xx[2], xx[3], xx[3] < 0,
                              sign, sign_deg, nak, pada)
     else:
-        planet_id = PLANETS[body]
+        if body in PLANETS:
+            planet_id = PLANETS[body]
+        else:
+            _ensure_ephe_path()
+            planet_id = EXTRA_BODIES[body]
 
     xx, ret_flags = swe.calc_ut(jd_ut, planet_id, flags)
     lon, lat, dist, speed_lon = xx[0], xx[1], xx[2], xx[3]

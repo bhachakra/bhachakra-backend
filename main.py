@@ -9,7 +9,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from datetime import datetime, timezone
 from typing import Optional
 
-from engine import get_planet_position, get_planet_full_position, get_planetary_nodes, NODE_CAPABLE_PLANETS, to_julian_day, PLANETS, ZODIAC_SIGNS
+from engine import get_planet_position, get_planet_full_position, get_planetary_nodes, NODE_CAPABLE_PLANETS, to_julian_day, PLANETS, ZODIAC_SIGNS, EXTRA_BODIES
 from panchanga import get_panchanga
 from dasha import get_current_mahadasha, get_antardashas, DashaPeriod
 from geocode import search_location, reverse_geocode
@@ -81,8 +81,9 @@ PLANET_ABBR = {
 PLANET_SYMBOL = {
     "sun": "☉", "moon": "☽", "mercury": "☿", "venus": "♀", "mars": "♂",
     "jupiter": "♃", "saturn": "♄", "uranus": "♅", "neptune": "♆",
-    "pluto": "♇", "rahu": "☊", "ketu": "☋",
+    "pluto": "♇", "rahu": "☊", "ketu": "☋", "chiron": "⚷", "lilith": "⚸",
 }
+EXTRA_ABBR = {"chiron": "Ch", "lilith": "Li"}
 
 
 @app.get("/positions")
@@ -98,6 +99,7 @@ def positions(
     ),
     varga: str = Query("d1", description="Divisional chart: d1, d2, d3, d4, d7, d9, d10, d12, d16, d20, d24, d27, d30, d40, d45, d60"),
     nodes: str = Query("true", pattern="^(mean|true)$", description="Rahu/Ketu: mean or true node"),
+    extra: str = Query("", description="Comma list of extra points, kept apart in 'extras': chiron, lilith (Western screen)"),
 ):
     """
     Full planetary position snapshot for a given date/time/location -
@@ -157,7 +159,33 @@ def positions(
         "ascendant_sign": ascendant_sign,
         "ascendant_longitude": round(ascendant_longitude, 4),
         "planets": result_planets,
+        **({"extras": extra_points(jd, extra, zodiac, ayanamsa, custom_ayanamsa_value)} if extra else {}),
     }
+
+
+def extra_points(jd: float, extra: str, zodiac: str, ayanamsa: str, custom_ayanamsa_value: Optional[float]) -> list:
+    """/positions?extra=chiron,lilith - the Western screen's extra points
+    (D1 only). A point Swiss Ephemeris can't give (Chiron outside its files'
+    1200-3000) is left out."""
+    out = []
+    for name in [x.strip().lower() for x in extra.split(",") if x.strip()]:
+        if name not in EXTRA_BODIES:
+            continue
+        try:
+            pos = get_planet_position(jd, name, zodiac=zodiac, ayanamsa=ayanamsa, custom_ayanamsa_value=custom_ayanamsa_value)
+        except Exception:
+            continue
+        out.append({
+            "name": name,
+            "abbr": EXTRA_ABBR[name],
+            "symbol": PLANET_SYMBOL[name],
+            "sign": ZODIAC_SIGNS.index(pos.sign) + 1,
+            "longitude": round(pos.longitude, 4),
+            "sign_degree": round(pos.sign_deg, 2),
+            "retrograde": pos.retrograde if name != "lilith" else False,
+            "speed": round(pos.speed_long, 4),
+        })
+    return out
 
 
 @app.get("/panchanga")
