@@ -9,7 +9,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from datetime import datetime, timezone
 from typing import Optional
 
-from engine import get_planet_position, get_planet_full_position, get_planetary_nodes, NODE_CAPABLE_PLANETS, to_julian_day, PLANETS, ZODIAC_SIGNS, EXTRA_BODIES
+from engine import get_planet_position, get_planet_full_position, get_planetary_nodes, NODE_CAPABLE_PLANETS, to_julian_day, PLANETS, ZODIAC_SIGNS, EXTRA_BODIES, _sign_and_nakshatra, AYANAMSAS
 from panchanga import get_panchanga
 from dasha import get_current_mahadasha, get_antardashas, DashaPeriod
 from geocode import search_location, reverse_geocode
@@ -86,6 +86,43 @@ PLANET_SYMBOL = {
 EXTRA_ABBR = {"chiron": "Ch", "lilith": "Li"}
 
 
+# ---- nakshatras in the tropical zodiac -------------------------------------
+# Nakshatras are fixed to the stars: in the tropical zodiac they are still
+# worked out from the SIDEREAL position, with the ayanamsa the user chose for
+# them (nak_ayanamsa - the app sends its last sidereal choice; Lahiri if none).
+# Only the rashis move to tropical. (Sidereal requests are left as they are.)
+def nak_offset(jd: float, zodiac: str, nak_ayanamsa: str, nak_custom_value: Optional[float]) -> Optional[float]:
+    """Tropical minus sidereal longitude for nak_ayanamsa (None when the
+    request is sidereal anyway). Taken from the Sun worked out both ways, so
+    it matches the server's own sidereal positions exactly (nutation and all)."""
+    if zodiac != "tropical":
+        return None
+    if nak_ayanamsa == "custom":
+        return float(nak_custom_value or 0.0)
+    if nak_ayanamsa not in AYANAMSAS:
+        nak_ayanamsa = "lahiri"
+    trop = get_planet_position(jd, "sun", zodiac="tropical").longitude
+    sid = get_planet_position(jd, "sun", zodiac="sidereal", ayanamsa=nak_ayanamsa).longitude
+    return (trop - sid) % 360
+
+
+def fix_nakshatras(rows: list, offset: Optional[float]) -> None:
+    """Put the sidereal nakshatra / pada on each row (in place)."""
+    if offset is None:
+        return
+    for r in rows:
+        if r.get("longitude") is None:
+            continue
+        _, _, nak, pada = _sign_and_nakshatra(r["longitude"] - offset, True)
+        if "nakshatra" in r:
+            r["nakshatra"] = nak
+        if "nakshatra_pada" in r:
+            r["nakshatra_pada"] = pada
+
+
+NAK_PARAMS_DOC = "Tropical only: the sidereal ayanamsa nakshatras are worked out with (default lahiri)"
+
+
 @app.get("/positions")
 def positions(
     date: str = Query(..., description="ISO date, e.g. 2026-07-25"),
@@ -100,6 +137,8 @@ def positions(
     varga: str = Query("d1", description="Divisional chart: d1, d2, d3, d4, d7, d9, d10, d12, d16, d20, d24, d27, d30, d40, d45, d60"),
     nodes: str = Query("true", pattern="^(mean|true)$", description="Rahu/Ketu: mean or true node"),
     extra: str = Query("", description="Comma list of extra points, kept apart in 'extras': chiron, lilith (Western screen)"),
+    nak_ayanamsa: str = Query("lahiri", description=NAK_PARAMS_DOC),
+    nak_custom_value: Optional[float] = Query(None),
 ):
     """
     Full planetary position snapshot for a given date/time/location -
@@ -158,9 +197,15 @@ def positions(
         "custom_ayanamsa_value": custom_ayanamsa_value,
         "ascendant_sign": ascendant_sign,
         "ascendant_longitude": round(ascendant_longitude, 4),
-        "planets": result_planets,
+        "planets": _with_naks(result_planets, off := nak_offset(jd, zodiac, nak_ayanamsa, nak_custom_value)),
+        **({"nak_ayanamsa": nak_ayanamsa, "nak_offset": round(off, 6)} if off is not None else {}),
         **({"extras": extra_points(jd, extra, zodiac, ayanamsa, custom_ayanamsa_value)} if extra else {}),
     }
+
+
+def _with_naks(rows: list, offset: Optional[float]) -> list:
+    fix_nakshatras(rows, offset)
+    return rows
 
 
 def extra_points(jd: float, extra: str, zodiac: str, ayanamsa: str, custom_ayanamsa_value: Optional[float]) -> list:
@@ -513,6 +558,8 @@ def positions_detailed(
     ),
 
     nodes: str = Query("true", pattern="^(mean|true)$", description="Rahu/Ketu: mean or true node"),
+    nak_ayanamsa: str = Query("lahiri", description=NAK_PARAMS_DOC),
+    nak_custom_value: Optional[float] = Query(None),
 ):
     """
     Full research-grade data table: longitude, latitude, distance, speed,
@@ -533,6 +580,8 @@ def positions_detailed(
         data["abbr"] = PLANET_ABBR[body]
         rows.append(data)
 
+    off = nak_offset(jd, zodiac, nak_ayanamsa, nak_custom_value)
+    fix_nakshatras(rows, off)
     return {
         "date": date,
         "time": time,
@@ -540,6 +589,7 @@ def positions_detailed(
         "lon": lon,
         "zodiac": zodiac,
         "planets": rows,
+        **({"nak_ayanamsa": nak_ayanamsa, "nak_offset": round(off, 6)} if off is not None else {}),
     }
 
 
@@ -555,6 +605,8 @@ def houses(
         None, description="Degrees to subtract from tropical longitude; required when ayanamsa='custom'"
     ),
     house_system: str = Query("whole_sign", pattern="^(placidus|equal|whole_sign|sripati|koch|porphyry|regiomontanus|campanus|topocentric)$"),
+    nak_ayanamsa: str = Query("lahiri", description=NAK_PARAMS_DOC),
+    nak_custom_value: Optional[float] = Query(None),
 ):
     """
     House (bhava) cusps for the same date/time/location/ayanamsha used
@@ -576,6 +628,7 @@ def houses(
         custom_ayanamsa_value=custom_ayanamsa_value,
     )
 
+    off = nak_offset(jd, zodiac, nak_ayanamsa, nak_custom_value)
     return {
         "date": date,
         "time": time,
@@ -584,7 +637,8 @@ def houses(
         "zodiac": zodiac,
         "ayanamsa": ayanamsa,
         "house_system": house_system,
-        "houses": [
+        **({"nak_ayanamsa": nak_ayanamsa, "nak_offset": round(off, 6)} if off is not None else {}),
+        "houses": _with_naks([
             {
                 "house": c.house,
                 "longitude": c.longitude,
@@ -599,7 +653,7 @@ def houses(
                 "altitude": c.altitude,
             }
             for c in cusps
-        ],
+        ], off),
     }
 
 
